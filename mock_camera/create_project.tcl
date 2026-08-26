@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Reconstruct the mock-camera Libero project from exported source.
 # This script only writes into build/mock_camera/libero.
 

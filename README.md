@@ -86,3 +86,18 @@ https://github.com/4rthrl/beaglev-fire-spacewire-demo
 - BeagleV-Fire documentation: https://docs.beagleboard.org/boards/beaglev/fire/index.html
 - BeagleV-Fire demos and gateware guides: https://docs.beagleboard.org/boards/beaglev/fire/05-demos.html
 - Microchip FPGA software downloads: https://www.microchip.com/en-us/products/fpgas-and-plds/fpga-and-soc-design-tools/fpga-software-downloads
+
+## License
+
+This is a mixed-license open-source project.
+
+- Original project code and build scripts: Apache-2.0
+- BeagleV-Fire-derived gateware: MIT
+- SpaceWire Light RTL: LGPL-2.1-or-later
+
+See [LICENSE.md](LICENSE.md) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
+
+Microchip Libero SoC and Microchip FPGA/IP components are separate
+third-party tools/IP and remain subject to their applicable Microchip
+license terms.

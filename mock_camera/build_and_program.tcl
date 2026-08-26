@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Build and program an already reconstructed mock-camera Libero project.
 #
 # Required environment variable:

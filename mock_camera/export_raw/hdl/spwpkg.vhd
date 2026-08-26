@@ -1,4 +1,18 @@
 --
+-- SpaceWire Light
+-- Copyright 2009-2013 Joris van Rantwijk
+--
+-- Distributed under the GNU Lesser General Public License,
+-- version 2.1 or (at your option) any later version.
+--
+-- This project copy was modified/integrated for the
+-- BeagleV-Fire SpaceWire/SpaceROS project in August 2026.
+-- Project-specific modifications remain under LGPL-2.1-or-later.
+--
+-- SPDX-License-Identifier: LGPL-2.1-or-later
+--
+
+--
 --  SpaceWire VHDL package
 --
 

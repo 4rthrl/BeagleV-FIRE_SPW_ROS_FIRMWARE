@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Reconstruct the main-board Libero project from exported source.
 # This script only writes into build/main_board/libero.
 
