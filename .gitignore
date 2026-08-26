@@ -1,0 +1,13 @@
+# Generated Libero projects
+/build/
+
+# Logs and temporary files
+*.log
+*.bak
+*.tmp
+*~
+
+# Python/editor noise
+__pycache__/
+.history/
+.vscode/

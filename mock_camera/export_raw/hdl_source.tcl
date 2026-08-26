@@ -1,0 +1,19 @@
+#Importing and Linking all the HDL source files used in the design
+import_files -library work -hdl_source hdl/apb_arbiter.v
+import_files -library work -hdl_source hdl/AXI4_address_shim.v
+import_files -library work -hdl_source hdl/camera_command_handler.vhd
+import_files -library work -hdl_source hdl/camera_frame_controller.vhd
+import_files -library work -hdl_source hdl/camera_housekeeping_tx.vhd
+import_files -library work -hdl_source hdl/camera_vhd_pkg.vhd
+import_files -library work -hdl_source hdl/camera_register_bank.vhd
+import_files -library work -hdl_source hdl/camera_spw_tx.vhd
+import_files -library work -hdl_source hdl/camera_spw_tx_arbiter.vhd
+import_files -library work -hdl_source hdl/spwpkg.vhd
+import_files -library work -hdl_source hdl/spwlink.vhd
+import_files -library work -hdl_source hdl/spwram.vhd
+import_files -library work -hdl_source hdl/spwrecv.vhd
+import_files -library work -hdl_source hdl/spwrecvfront_generic.vhd
+import_files -library work -hdl_source hdl/spwxmit.vhd
+import_files -library work -hdl_source hdl/spwstream.vhd
+import_files -library work -hdl_source hdl/spacewire_light_wrapper.vhd
+import_files -library work -hdl_source hdl/spacewire_gpio_bridge.vhd
