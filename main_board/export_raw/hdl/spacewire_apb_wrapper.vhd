@@ -1,0 +1,920 @@
+--------------------------------------------------------------------------------
+-- Company: OIP
+--
+-- File: spacewire_apb_wrapper.vhd
+--
+-- Description:
+--
+-- 32-bit APB wrapper for the SpaceWire Light core.
+--
+-- The wrapper translates CPU APB transactions into control, transmit
+-- and status signals used by spacewire_light_wrapper.
+--
+-- SpaceWire receive data is not consumed through APB. The RX_DATA register
+-- remains as a non-consuming diagnostic view of the current SpaceWire RX
+-- character. The AXI-Stream RX bridge is the only owner of the SpaceWire
+-- rx_read handshake.
+--
+-- Register addresses are defined by the IP-XACT register description in
+-- ipxact/spacewire.xml. The generated VHDL package spacewire_vhd_pkg is used
+-- as the source of the register offsets.
+--
+-- SpaceWire-specific side effects such as TX write pulses and sticky
+-- write-one-to-clear errors remain implemented in this wrapper.
+--
+-- Hardware debug information is produced by the separate
+-- spacewire_debug_monitor block. This APB wrapper only exposes those monitor
+-- words to software and generates one-clock control pulses.
+--
+-- DEBUG_CONTROL bit 0 clears the debug monitor.
+-- DEBUG_CONTROL bit 1 requests local DMA/RX-bridge recovery reset.
+--
+-- The wrapper also contains a simple APB-controlled LED test register.
+-- The LED register overrides GPIO bit 5.
+--
+-- Target device:
+-- PolarFire SoC MPFS025T-FCVG484
+--
+-- Author: Arthur Lenders
+--------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+library work;
+use work.spacewire_vhd_pkg.all;
+
+
+entity spacewire_apb_wrapper is
+
+    port (
+
+        -----------------------------------------------------------------------
+        -- APB clock and active-low reset
+        -----------------------------------------------------------------------
+        PCLK                    : in  std_logic;
+        PRESETN                 : in  std_logic;
+
+
+        -----------------------------------------------------------------------
+        -- 32-bit APB slave interface
+        -----------------------------------------------------------------------
+        APBslave_PADDR          : in  std_logic_vector(31 downto 0);
+        APBslave_PSEL           : in  std_logic;
+        APBslave_PENABLE        : in  std_logic;
+        APBslave_PWRITE         : in  std_logic;
+        APBslave_PWDATA         : in  std_logic_vector(31 downto 0);
+
+        APBslave_PRDATA         : out std_logic_vector(31 downto 0);
+        APBslave_PREADY         : out std_logic;
+        APBslave_PSLVERR        : out std_logic;
+
+
+        -----------------------------------------------------------------------
+        -- Signals driven toward spacewire_light_wrapper
+        -----------------------------------------------------------------------
+        spw_autostart_o         : out std_logic;
+        spw_linkstart_o         : out std_logic;
+        spw_linkdisable_o       : out std_logic;
+        spw_txdivcnt_o          : out std_logic_vector(7 downto 0);
+
+        spw_tx_write_o          : out std_logic;
+        spw_tx_flag_o           : out std_logic;
+        spw_tx_data_o           : out std_logic_vector(7 downto 0);
+
+
+        -----------------------------------------------------------------------
+        -- Signals received from spacewire_light_wrapper
+        -----------------------------------------------------------------------
+        spw_tx_ready_i          : in  std_logic;
+        spw_tx_half_full_i      : in  std_logic;
+
+        spw_rx_valid_i          : in  std_logic;
+        spw_rx_flag_i           : in  std_logic;
+        spw_rx_data_i           : in  std_logic_vector(7 downto 0);
+        spw_rx_half_full_i      : in  std_logic;
+
+        spw_started_i           : in  std_logic;
+        spw_connecting_i        : in  std_logic;
+        spw_running_i           : in  std_logic;
+
+        spw_err_disconnect_i    : in  std_logic;
+        spw_err_parity_i        : in  std_logic;
+        spw_err_escape_i        : in  std_logic;
+        spw_err_credit_i        : in  std_logic;
+
+
+        -----------------------------------------------------------------------
+        -- Hardware debug monitor interface
+        --
+        -- These words are produced by the separate
+        -- spacewire_debug_monitor block.
+        -----------------------------------------------------------------------
+        debug_live_i            : in  std_logic_vector(31 downto 0);
+        debug_snapshot_i        : in  std_logic_vector(31 downto 0);
+        debug_snapshot_aux_i    : in  std_logic_vector(31 downto 0);
+        debug_events_i          : in  std_logic_vector(31 downto 0);
+        debug_data_edges_i      : in  std_logic_vector(31 downto 0);
+        debug_strobe_edges_i    : in  std_logic_vector(31 downto 0);
+
+        -- One-clock pulse generated by writing bit 0 of DEBUG_CONTROL.
+        debug_clear_o           : out std_logic;
+
+        -- One-clock pulse generated by writing bit 1 of DEBUG_CONTROL.
+        -- Connect this to dma_reset_manager:recovery_req_i.
+        dma_recovery_req_o      : out std_logic;
+
+
+        -----------------------------------------------------------------------
+        -- GPIO path
+        -----------------------------------------------------------------------
+        gpio_out_i              : in  std_logic_vector(27 downto 0);
+        gpio_enable_i           : in  std_logic_vector(27 downto 0);
+
+        modified_gpio_o         : out std_logic_vector(27 downto 0);
+        modified_gpio_enable_o  : out std_logic_vector(27 downto 0)
+
+    );
+
+end entity spacewire_apb_wrapper;
+
+
+architecture rtl of spacewire_apb_wrapper is
+
+
+    ---------------------------------------------------------------------------
+    -- Register offsets
+    --
+    -- These values are derived from spacewire.xml by ipxact2vhdl.
+    ---------------------------------------------------------------------------
+
+    constant C_ADDR_CONTROL :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(control_addr, 8));
+
+    constant C_ADDR_STATUS :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(status_addr, 8));
+
+    constant C_ADDR_TX_DATA :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(tx_data_addr, 8));
+
+    constant C_ADDR_RX_DATA :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(rx_data_addr, 8));
+
+    constant C_ADDR_TX_DIVIDER :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(tx_divider_addr, 8));
+
+    constant C_ADDR_ERRORS :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(errors_addr, 8));
+
+    constant C_ADDR_ID :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(id_addr, 8));
+
+    constant C_ADDR_LED :
+        std_logic_vector(7 downto 0) :=
+        std_logic_vector(to_unsigned(led_addr, 8));
+
+
+        ---------------------------------------------------------------------------
+    -- Debug register offsets
+    --
+    -- These values correspond to the IP-XACT generated register map:
+    --
+    -- 0x20 DEBUG_LIVE
+    -- 0x24 DEBUG_SNAPSHOT
+    -- 0x28 DEBUG_SNAPSHOT_AUX
+    -- 0x2C DEBUG_EVENTS
+    -- 0x30 DEBUG_DATA_EDGES
+    -- 0x34 DEBUG_STROBE_EDGES
+    -- 0x38 DEBUG_CONTROL
+    ---------------------------------------------------------------------------
+
+    constant C_ADDR_DEBUG_LIVE :
+        std_logic_vector(7 downto 0) :=
+        x"20";
+
+    constant C_ADDR_DEBUG_SNAPSHOT :
+        std_logic_vector(7 downto 0) :=
+        x"24";
+
+    constant C_ADDR_DEBUG_SNAPSHOT_AUX :
+        std_logic_vector(7 downto 0) :=
+        x"28";
+
+    constant C_ADDR_DEBUG_EVENTS :
+        std_logic_vector(7 downto 0) :=
+        x"2C";
+
+    constant C_ADDR_DEBUG_DATA_EDGES :
+        std_logic_vector(7 downto 0) :=
+        x"30";
+
+    constant C_ADDR_DEBUG_STROBE_EDGES :
+        std_logic_vector(7 downto 0) :=
+        x"34";
+
+    constant C_ADDR_DEBUG_CONTROL :
+        std_logic_vector(7 downto 0) :=
+        x"38";
+
+
+    ---------------------------------------------------------------------------
+    -- Registers stored inside this wrapper
+    ---------------------------------------------------------------------------
+
+    signal control_reg:
+        std_logic_vector(2 downto 0);
+
+    signal txdiv_reg:
+        std_logic_vector(7 downto 0);
+
+    signal tx_data_reg:
+        std_logic_vector(7 downto 0);
+
+    signal tx_flag_reg:
+        std_logic;
+
+    signal error_reg:
+        std_logic_vector(3 downto 0);
+
+    signal led_reg:
+        std_logic;
+
+    -- One-clock TX write pulse.
+    signal tx_write_reg:
+        std_logic;
+
+    -- One-clock debug-monitor clear pulse.
+    signal debug_clear_reg:
+        std_logic;
+
+    -- One-clock DMA/RX-bridge recovery request pulse.
+    signal dma_recovery_req_reg:
+        std_logic;
+
+
+    ---------------------------------------------------------------------------
+    -- APB helper signals
+    ---------------------------------------------------------------------------
+
+    signal apb_access:
+        std_logic;
+
+    signal apb_write:
+        std_logic;
+
+    signal valid_addr:
+        std_logic;
+
+    signal addr_offset:
+        std_logic_vector(7 downto 0);
+
+    signal prdata_int:
+        std_logic_vector(31 downto 0);
+
+
+begin
+
+
+    ---------------------------------------------------------------------------
+    -- Override GPIO bit 5 with the APB-controlled LED register
+    ---------------------------------------------------------------------------
+    modified_gpio_o <=
+        gpio_out_i(27 downto 6) &
+        led_reg &
+        gpio_out_i(4 downto 0);
+
+
+    ---------------------------------------------------------------------------
+    -- Force GPIO bit 5 to be configured as an output
+    ---------------------------------------------------------------------------
+    modified_gpio_enable_o <=
+        gpio_enable_i(27 downto 6) &
+        '1' &
+        gpio_enable_i(4 downto 0);
+
+
+    ---------------------------------------------------------------------------
+    -- Lowest eight address bits contain the local peripheral offset
+    ---------------------------------------------------------------------------
+    addr_offset <=
+        APBslave_PADDR(7 downto 0);
+
+
+    ---------------------------------------------------------------------------
+    -- APB transfer detection
+    ---------------------------------------------------------------------------
+    apb_access <=
+        APBslave_PSEL and
+        APBslave_PENABLE;
+
+    apb_write <=
+        apb_access and
+        APBslave_PWRITE;
+
+
+    ---------------------------------------------------------------------------
+    -- No APB wait states
+    ---------------------------------------------------------------------------
+    APBslave_PREADY <=
+        '1';
+
+
+    ---------------------------------------------------------------------------
+    -- Valid register address decoder
+    ---------------------------------------------------------------------------
+    process (addr_offset)
+    begin
+
+        case addr_offset is
+
+            when C_ADDR_CONTROL |
+                 C_ADDR_STATUS |
+                 C_ADDR_TX_DATA |
+                 C_ADDR_RX_DATA |
+                 C_ADDR_TX_DIVIDER |
+                 C_ADDR_ERRORS |
+                 C_ADDR_ID |
+                 C_ADDR_LED |
+                 C_ADDR_DEBUG_LIVE |
+                 C_ADDR_DEBUG_SNAPSHOT |
+                 C_ADDR_DEBUG_SNAPSHOT_AUX |
+                 C_ADDR_DEBUG_EVENTS |
+                 C_ADDR_DEBUG_DATA_EDGES |
+                 C_ADDR_DEBUG_STROBE_EDGES |
+                 C_ADDR_DEBUG_CONTROL =>
+
+                valid_addr <=
+                    '1';
+
+            when others =>
+
+                valid_addr <=
+                    '0';
+
+        end case;
+
+    end process;
+
+
+    ---------------------------------------------------------------------------
+    -- APB slave errors
+    --
+    -- 1. Unknown register address.
+    --
+    -- 2. TX_DATA write while SpaceWire transmitter is not ready.
+    --
+    -- Writes to read-only debug/status addresses are ignored, matching the
+    -- existing behavior of this APB wrapper.
+    ---------------------------------------------------------------------------
+    APBslave_PSLVERR <=
+        '1'
+        when
+            apb_access = '1' and
+            (
+                valid_addr = '0' or
+                (
+                    apb_write = '1' and
+                    addr_offset = C_ADDR_TX_DATA and
+                    spw_tx_ready_i = '0'
+                )
+            )
+        else
+        '0';
+
+
+    ---------------------------------------------------------------------------
+    -- Stored control registers to SpaceWire Light
+    ---------------------------------------------------------------------------
+
+    spw_linkstart_o <=
+        control_reg(0);
+
+    spw_autostart_o <=
+        control_reg(1);
+
+    spw_linkdisable_o <=
+        control_reg(2);
+
+
+    spw_txdivcnt_o <=
+        txdiv_reg;
+
+
+    spw_tx_data_o <=
+        tx_data_reg;
+
+    spw_tx_flag_o <=
+        tx_flag_reg;
+
+    spw_tx_write_o <=
+        tx_write_reg;
+
+
+    ---------------------------------------------------------------------------
+    -- Debug monitor control
+    ---------------------------------------------------------------------------
+    debug_clear_o <=
+        debug_clear_reg;
+
+    dma_recovery_req_o <=
+        dma_recovery_req_reg;
+
+
+    ---------------------------------------------------------------------------
+    -- APB read multiplexer
+    ---------------------------------------------------------------------------
+    process (
+        addr_offset,
+
+        control_reg,
+        txdiv_reg,
+        tx_data_reg,
+        tx_flag_reg,
+        error_reg,
+        led_reg,
+
+        spw_started_i,
+        spw_connecting_i,
+        spw_running_i,
+
+        spw_tx_ready_i,
+        spw_tx_half_full_i,
+
+        spw_rx_valid_i,
+        spw_rx_flag_i,
+        spw_rx_data_i,
+        spw_rx_half_full_i,
+
+        debug_live_i,
+        debug_snapshot_i,
+        debug_snapshot_aux_i,
+        debug_events_i,
+        debug_data_edges_i,
+        debug_strobe_edges_i
+    )
+
+        variable read_value:
+            std_logic_vector(31 downto 0);
+
+    begin
+
+        read_value :=
+            (others => '0');
+
+
+        case addr_offset is
+
+
+            -------------------------------------------------------------------
+            -- CONTROL
+            --
+            -- bit 0 : linkstart
+            -- bit 1 : autostart
+            -- bit 2 : linkdisable
+            -------------------------------------------------------------------
+            when C_ADDR_CONTROL =>
+
+                read_value(2 downto 0) :=
+                    control_reg;
+
+
+            -------------------------------------------------------------------
+            -- STATUS
+            --
+            -- bit 0 : started
+            -- bit 1 : connecting
+            -- bit 2 : running
+            -- bit 3 : TX ready
+            -- bit 4 : TX FIFO half full
+            -- bit 5 : RX valid
+            -- bit 6 : RX FIFO half full
+            -------------------------------------------------------------------
+            when C_ADDR_STATUS =>
+
+                read_value(0) :=
+                    spw_started_i;
+
+                read_value(1) :=
+                    spw_connecting_i;
+
+                read_value(2) :=
+                    spw_running_i;
+
+                read_value(3) :=
+                    spw_tx_ready_i;
+
+                read_value(4) :=
+                    spw_tx_half_full_i;
+
+                read_value(5) :=
+                    spw_rx_valid_i;
+
+                read_value(6) :=
+                    spw_rx_half_full_i;
+
+
+            -------------------------------------------------------------------
+            -- TX_DATA
+            --
+            -- bits 7:0 : most recently accepted TX byte
+            -- bit 8    : TX flag
+            -------------------------------------------------------------------
+            when C_ADDR_TX_DATA =>
+
+                read_value(7 downto 0) :=
+                    tx_data_reg;
+
+                read_value(8) :=
+                    tx_flag_reg;
+
+
+            -------------------------------------------------------------------
+            -- RX_DATA
+            --
+            -- Non-consuming diagnostic view of the current RX character.
+            -- The AXI-Stream RX bridge owns the rx_read handshake.
+            --
+            -- bits 7:0 : current received byte
+            -- bit 8    : current RX flag
+            -- bit 9    : current RX valid
+            -------------------------------------------------------------------
+            when C_ADDR_RX_DATA =>
+
+                read_value(7 downto 0) :=
+                    spw_rx_data_i;
+
+                read_value(8) :=
+                    spw_rx_flag_i;
+
+                read_value(9) :=
+                    spw_rx_valid_i;
+
+
+            -------------------------------------------------------------------
+            -- TX_DIVIDER
+            -------------------------------------------------------------------
+            when C_ADDR_TX_DIVIDER =>
+
+                read_value(7 downto 0) :=
+                    txdiv_reg;
+
+
+            -------------------------------------------------------------------
+            -- ERRORS
+            --
+            -- bit 0 : disconnect
+            -- bit 1 : parity
+            -- bit 2 : escape
+            -- bit 3 : credit
+            -------------------------------------------------------------------
+            when C_ADDR_ERRORS =>
+
+                read_value(3 downto 0) :=
+                    error_reg;
+
+
+            -------------------------------------------------------------------
+            -- ID = ASCII "SPW1"
+            -------------------------------------------------------------------
+            when C_ADDR_ID =>
+
+                read_value :=
+                    x"53505731";
+
+
+            -------------------------------------------------------------------
+            -- LED
+            --
+            -- bit 0 : GPIO bit 5
+            -------------------------------------------------------------------
+            when C_ADDR_LED =>
+
+                read_value(0) :=
+                    led_reg;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_LIVE
+            --
+            -- Live observation of current SpaceWire internal state.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_LIVE =>
+
+                read_value :=
+                    debug_live_i;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_SNAPSHOT
+            --
+            -- Frozen first-fault snapshot.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_SNAPSHOT =>
+
+                read_value :=
+                    debug_snapshot_i;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_SNAPSHOT_AUX
+            --
+            -- Additional frozen first-fault information.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_SNAPSHOT_AUX =>
+
+                read_value :=
+                    debug_snapshot_aux_i;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_EVENTS
+            --
+            -- Sticky monitor events and last received character.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_EVENTS =>
+
+                read_value :=
+                    debug_events_i;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_DATA_EDGES
+            --
+            -- Number of sampled transitions seen on receive Data.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_DATA_EDGES =>
+
+                read_value :=
+                    debug_data_edges_i;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_STROBE_EDGES
+            --
+            -- Number of sampled transitions seen on receive Strobe.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_STROBE_EDGES =>
+
+                read_value :=
+                    debug_strobe_edges_i;
+
+
+            -------------------------------------------------------------------
+            -- DEBUG_CONTROL
+            --
+            -- Write bit 0 = 1 to clear the debug monitor.
+            -- Write bit 1 = 1 to request DMA/RX-bridge recovery reset.
+            --
+            -- Reads return zero because these commands are pulses rather
+            -- than stored control state.
+            -------------------------------------------------------------------
+            when C_ADDR_DEBUG_CONTROL =>
+
+                read_value :=
+                    (others => '0');
+
+
+            -------------------------------------------------------------------
+            -- Default
+            -------------------------------------------------------------------
+            when others =>
+
+                null;
+
+        end case;
+
+
+        prdata_int <=
+            read_value;
+
+    end process;
+
+
+    APBslave_PRDATA <=
+        prdata_int;
+
+
+    ---------------------------------------------------------------------------
+    -- Register writes and SpaceWire handshake pulses
+    ---------------------------------------------------------------------------
+    process (PCLK)
+
+        variable next_errors:
+            std_logic_vector(3 downto 0);
+
+    begin
+
+        if rising_edge(PCLK) then
+
+
+            -------------------------------------------------------------------
+            -- Active-low APB reset
+            -------------------------------------------------------------------
+            if PRESETN = '0' then
+
+                control_reg <=
+                    (others => '0');
+
+
+                ----------------------------------------------------------------
+                -- Runtime transmit divider reset value.
+                --
+                -- 50 MHz / (4 + 1) = 10 Mbit/s.
+                --
+                -- This does NOT control the modified 2 Mbit/s startup rate in
+                -- spwstream. We will change this runtime value separately when
+                -- we perform the complete low-speed experiment.
+                ----------------------------------------------------------------
+                txdiv_reg <=
+                    x"04";
+
+
+                tx_data_reg <=
+                    (others => '0');
+
+                tx_flag_reg <=
+                    '0';
+
+                error_reg <=
+                    (others => '0');
+
+                led_reg <=
+                    '0';
+
+                tx_write_reg <=
+                    '0';
+
+                debug_clear_reg <=
+                    '0';
+
+                dma_recovery_req_reg <=
+                    '0';
+
+
+            else
+
+
+                ----------------------------------------------------------------
+                -- One-clock handshake/control pulses
+                ----------------------------------------------------------------
+                tx_write_reg <=
+                    '0';
+
+                debug_clear_reg <=
+                    '0';
+
+                dma_recovery_req_reg <=
+                    '0';
+
+
+                ----------------------------------------------------------------
+                -- Sticky SpaceWire errors
+                --
+                -- Writing a one clears the corresponding stored error.
+                -- New errors arriving during the same cycle are retained.
+                ----------------------------------------------------------------
+                next_errors :=
+                    error_reg;
+
+
+                if
+                    apb_write = '1' and
+                    addr_offset = C_ADDR_ERRORS
+                then
+
+                    next_errors :=
+                        next_errors and
+                        not APBslave_PWDATA(3 downto 0);
+
+                end if;
+
+
+                next_errors(0) :=
+                    next_errors(0) or
+                    spw_err_disconnect_i;
+
+                next_errors(1) :=
+                    next_errors(1) or
+                    spw_err_parity_i;
+
+                next_errors(2) :=
+                    next_errors(2) or
+                    spw_err_escape_i;
+
+                next_errors(3) :=
+                    next_errors(3) or
+                    spw_err_credit_i;
+
+
+                error_reg <=
+                    next_errors;
+
+
+                ----------------------------------------------------------------
+                -- APB writes
+                ----------------------------------------------------------------
+                if apb_write = '1' then
+
+                    case addr_offset is
+
+
+                        --------------------------------------------------------
+                        -- CONTROL
+                        --------------------------------------------------------
+                        when C_ADDR_CONTROL =>
+
+                            control_reg <=
+                                APBslave_PWDATA(2 downto 0);
+
+
+                        --------------------------------------------------------
+                        -- TX_DATA
+                        --------------------------------------------------------
+                        when C_ADDR_TX_DATA =>
+
+                            if spw_tx_ready_i = '1' then
+
+                                tx_data_reg <=
+                                    APBslave_PWDATA(7 downto 0);
+
+                                tx_flag_reg <=
+                                    APBslave_PWDATA(8);
+
+                                tx_write_reg <=
+                                    '1';
+
+                            end if;
+
+
+                        --------------------------------------------------------
+                        -- TX_DIVIDER
+                        --------------------------------------------------------
+                        when C_ADDR_TX_DIVIDER =>
+
+                            txdiv_reg <=
+                                APBslave_PWDATA(7 downto 0);
+
+
+                        --------------------------------------------------------
+                        -- LED
+                        --------------------------------------------------------
+                        when C_ADDR_LED =>
+
+                            led_reg <=
+                                APBslave_PWDATA(0);
+
+
+                        --------------------------------------------------------
+                        -- DEBUG_CONTROL
+                        --
+                        -- bit 0 = 1:
+                        --     generate one PCLK pulse to clear the monitor.
+                        --
+                        -- bit 1 = 1:
+                        --     generate one PCLK pulse requesting local
+                        --     DMA/RX-bridge recovery reset.
+                        --------------------------------------------------------
+                        when C_ADDR_DEBUG_CONTROL =>
+
+                            if APBslave_PWDATA(0) = '1' then
+
+                                debug_clear_reg <=
+                                    '1';
+
+                            end if;
+
+                            if APBslave_PWDATA(1) = '1' then
+
+                                dma_recovery_req_reg <=
+                                    '1';
+
+                            end if;
+
+
+                        --------------------------------------------------------
+                        -- Writes to all other valid registers are ignored.
+                        --------------------------------------------------------
+                        when others =>
+
+                            null;
+
+                    end case;
+
+                end if;
+
+            end if;
+
+        end if;
+
+    end process;
+
+
+end architecture rtl;

@@ -1,0 +1,93 @@
+# Microchip I/O Physical Design Constraints file
+
+# User I/O Constraints file 
+
+# Version: 2025.2 2025.2.0.14
+
+# Family: PolarFireSoC , Die: MPFS025T , Package: FCVG484
+
+# Date generated: Mon Aug 10 10:23:13 2026 
+
+
+# 
+# User Locked I/O Bank Settings
+# 
+
+
+# 
+# Unlocked I/O Bank Settings
+# The I/O Bank Settings can be locked by directly editing this file
+# or by making changes in the I/O Attribute Editor
+# 
+
+
+# 
+# User Locked I/O settings
+# 
+
+set_io -port_name {P8[15]}  \
+    -pin_name T12           \
+    -fixed true             \
+    -DIRECTION INOUT
+
+
+set_io -port_name {P8[16]}  \
+    -pin_name U12           \
+    -fixed true             \
+    -DIRECTION INOUT
+
+
+set_io -port_name {P8[21]}  \
+    -pin_name AA21          \
+    -fixed true             \
+    -DIRECTION INOUT
+
+
+set_io -port_name {P8[22]}  \
+    -pin_name AA22          \
+    -fixed true             \
+    -DIRECTION INOUT
+
+
+set_io -port_name {P8[23]}  \
+    -pin_name AB18          \
+    -fixed true             \
+    -DIRECTION INOUT
+
+
+set_io -port_name {P8[24]}  \
+    -pin_name AA18          \
+    -fixed true             \
+    -DIRECTION INOUT
+
+
+set_io -port_name SPW_DATA_TX  \
+    -pin_name AB21             \
+    -fixed true                \
+    -DIRECTION OUTPUT
+
+
+set_io -port_name SPW_STROBE_TX  \
+    -pin_name AB17               \
+    -fixed true                  \
+    -DIRECTION OUTPUT
+
+
+
+# 
+# Dedicated Peripheral I/O Settings
+# 
+
+
+# 
+# Unlocked I/O settings
+# The I/Os in this section are unplaced or placed but are not locked
+# the other listed attributes have been applied
+# 
+
+
+#
+#Ports using Dedicated Pins
+
+#
+
